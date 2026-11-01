@@ -5,200 +5,106 @@
   </picture>
 </p>
 
-# Operator
+# operator
 
-A cockpit for browser and computer-use agents: watch the live screen, steer mid-run, and approve before anything is bought.
+A cockpit for browser and computer-use agents. You watch the live screen, step in while a run is going, and approve before anything is bought.
 
-<img src="docs/img/operator-approval-v1.2.7.png" alt="Operator pauses a demo purchase at checkout and shows the merchant, exact total, and Approve, Decline, and Request changes controls">
+<img src="docs/img/operator-approval-v1.2.7.png" alt="On the left, a chat panel with a permission card for a $43.18 demo order and Approve, Decline and Request changes buttons. On the right, the demo shop's checkout page.">
 
-Operator puts a live browser or desktop next to a headless coding agent (Claude Code, Codex or Antigravity), so a task can be handed off, watched as it happens, steered, or taken over with the mouse. Most of the work went into the ways naive screenshot-and-click loops fail: coordinates that drift on high-DPI screens, clicks that silently miss, error toasts that vanish between screenshots, and checkouts submitted without anyone looking.
+The agent stops before the last click of a [demo checkout](https://www.saucedemo.com/) and shows the site, what it is about to do and the total.
 
-## Highlights
+Operator sits between a headless coding agent (Claude Code, Codex or Antigravity) and the screen it works on. A plain screenshot-and-click loop fails in predictable ways. Clicks land in the wrong place on a high-DPI display. Clicks hit nothing and the agent carries on. An error toast vanishes between two screenshots. Operator is built around those failures.
 
-- Macros run locally against a step and time budget with no model calls in between. Each step checks what changed and hands control back to the planner the moment a check fails or a popup appears.
-- After a desktop click, a local before-and-after pixel check runs. If nothing changed, the response already carries an upscaled crop and OCR word positions, so the agent can re-aim instead of guessing.
-- Screen perception needs no tokens. Template matching, colour blobs, declarative viewport maps (a chessboard's `a1..h8`, for example) and numbered Set-of-Mark overlays are all done in NumPy and Pillow.
-- The browser is driven over raw CDP on its own event loop, with a timeout on every call, CSS-pixel coordinates taken from the page's layout metrics, and a stop switch checked before every input.
-- `overwatch` records short frame bursts around an action and returns both the peak-change frame and the settled frame, so a toast that lasts 300 ms is still seen.
-- Purchases and other irreversible actions wait for a two-step approval in the cockpit, where the agent can also be asked for changes.
+<img src="docs/img/operator-cockpit-v1.2.7.png" alt="The cockpit during a research task. On the left, a table comparing three short walks with a link to the source. On the right, the National Park Service page the agent read.">
 
-## Screenshots
-
-Purchase approval in a [demo checkout](https://www.saucedemo.com/) is shown above: Operator pauses before final submission to display the merchant, checkout URL, and exact total alongside Approve, Decline, and Request changes controls.
-
-<img src="docs/img/operator-cockpit-v1.2.7.png" alt="Operator desktop cockpit with a trail comparison beside the source page">
-
-Desktop cockpit during a research session on the [National Park Service trail guide](https://www.nps.gov/yose/planyourvisit/valleyhikes.htm), showing the structured result card, source provenance links, and live browser viewport side by side.
+The cockpit during a research task, with the answer on the left and the [page the agent read](https://www.nps.gov/yose/planyourvisit/valleyhikes.htm) on the right.
 
 <table>
   <tr>
-    <td width="74%" valign="top"><img src="docs/img/operator-launchpad-v1.2.7.png" alt="Operator launchpad with task categories and example prompts"></td>
-    <td width="26%" valign="top"><img src="docs/img/operator-mobile-v1.2.7.png" alt="The example session in Operator's mobile conversation panel"></td>
+    <td width="74%" valign="top"><img src="docs/img/operator-launchpad-v1.2.7.png" alt="The launchpad: a prompt box, a row of category tabs and six suggested tasks"></td>
+    <td width="26%" valign="top"><img src="docs/img/operator-mobile-v1.2.7.png" alt="The same conversation on a phone, showing the request and a comparison table"></td>
   </tr>
 </table>
 
-Task launchpad with category filters and saved recipes (left), and the responsive mobile conversation sheet (right).
+The launchpad, and the conversation on a phone.
 
-## Architecture
+## How it fits together
 
 ```mermaid
-flowchart TB
-    subgraph Cockpit["Cockpit UI (Browser / PWA)"]
-        Stage["Live Viewport Stage & Manual Input"]
-        Feed["Frame Feed Pacer (static/js/operator_feed.js)"]
-        WB["Workbench & Approval Gate (static/js/workbench.js)"]
-        Pickers["Model / Effort / Speed Pickers (static/js/operator_pickers.js)"]
-    end
-
-    subgraph Server["Flask Cockpit Server & Durable Workspace"]
-        View["Cockpit Blueprint & CDP Screencast (operator_view.py)"]
-        Steer["Live Steer Queue & Session Lease (operator_steer.py, operator_session.py)"]
-        Store["SQLite Workspace: Jobs, Approvals, Evidence, Files (operator_workspace.py)"]
-        Overwatch["DVR Ring Buffer & HUD Sidecar (operator_overwatch.py)"]
-    end
-
-    subgraph Harness["Headless Multi-Runtime Agent Runner"]
-        Runner["Agent Runner, Stall Guard & Completion Gate (operator_agent.py)"]
-        Runtimes["CLI Adapters: Claude Code, Codex JSON-RPC, Antigravity (operator_runtimes.py)"]
-    end
-
-    subgraph Control["Unified Control & Perception MCP (control/ & vision/)"]
-        MCP["operator-control JSON-RPC Server (control/mcp_server.py)"]
-        Macro["Local Macro Controller (control/macro.py)"]
-        Perceive["NumPy Perception, YAML Maps & SoM Overlay (vision/perceive.py, maps.py, overlay.py)"]
-        Surfaces["Surface Abstraction & Kill Switch (control/surfaces.py, emu_input.py)"]
-    end
-
-    subgraph Targets["Execution Surfaces"]
-        Chrome["Attached Chrome (Raw CDP + Tab Lease)"]
-        Sandbox["Isolated Linux Container (Docker Xvfb :1 + XFCE + EmulatorJS)"]
-        RealDesk["Native Desktop (Opt-in OPERATOR_REAL_OK=1)"]
-    end
-
-    Feed <-->|"JPEG Frames + X-Operator-* Timing"| View
-    Stage -->|"Manual Mouse / Key / Takeover"| View
-    WB <-->|"Jobs, Fingerprint Approvals, Files"| Store
-    Pickers -->|"Runtime, Model, Effort, Tier"| View
-    View -->|"Spawn / Stop / Steer"| Runner
-    Steer -->|"PreToolUse & MCP Result Injection"| Runner
-    Runner --> Runtimes
-    Runtimes <-->|"stdio JSON-RPC 2.0"| MCP
-    MCP -->|"job_state / job_approval / job_result"| Store
-    MCP --> Macro
-    MCP --> Perceive
-    MCP --> Overwatch
-    Macro --> Perceive
-    Macro --> Surfaces
-    MCP --> Surfaces
-    Surfaces --> Chrome
-    Surfaces --> Sandbox
-    Surfaces --> RealDesk
+flowchart LR
+    cockpit["cockpit in the browser"] -- "frames, steering, approvals, stop" --> server["cockpit server"]
+    server --> db[("sqlite: jobs, approvals, files")]
+    server --> runner["agent runner"]
+    runner --> agent["claude code, codex or antigravity"]
+    agent -- "MCP over stdio" --> mcp["control server"]
+    mcp --> macro["macros"]
+    mcp --> perceive["local perception"]
+    mcp --> overwatch["overwatch"]
+    macro --> perceive
+    mcp --> surfaces["surfaces"]
+    macro --> surfaces
+    overwatch --> surfaces
+    surfaces --> chrome["Chrome over CDP"]
+    surfaces --> sandbox["Linux desktop in Docker"]
+    surfaces --> real["real desktop, opt-in"]
 ```
 
-Operator splits interactive supervision, durable job state, agent orchestration, and surface control into four layers. The Flask cockpit server (`operator_view.py`) streams live frames from the active surface, manages multi-device control leases (`operator_session.py`), and persists jobs, checkpoints, evidence URLs, conversation files, and fingerprint-bound approval records in SQLite (`operator_workspace.py`). When a task starts, `operator_agent.py` launches the selected CLI coding agent (Claude Code, Codex, or Antigravity) with per-run MCP configuration, monitors the trajectory for loops or stalls, delivers mid-run user steering (`operator_steer.py`), and enforces a completion gate so runs cannot exit while an approval or required verification step is still pending. The agent interacts with the screen through `control/mcp_server.py`, which exposes local perception (`vision/`), deterministic multi-step macros (`control/macro.py`), temporal DVR burst capture (`overwatch`), and unified surface drivers (`control/surfaces.py` and `control/emu_input.py`) across Chrome CDP, an isolated Linux desktop container, and a confirm-gated native desktop.
+The cockpit server is a Flask app. It streams the screen to the cockpit, keeps jobs, approvals and files in SQLite, and hands each run to the runner. The runner starts the agent you picked and gives it the control server as an MCP tool. The cockpit page is plain JavaScript with no framework.
 
-## Inside this repository
+Every tool works on a surface, which is one of three screens: the operator's Chrome, a Linux desktop in a Docker container, or the real Windows desktop. A conversation can be open for editing on one device at a time, and another device can take it over.
 
-| Module | Lines | Responsibility |
-| :--- | ---: | :--- |
-| [`control/mcp_server.py`](control/mcp_server.py) | 1,305 | Stdio JSON-RPC 2.0 MCP server (`operator-control`) implementing `perceive`, `game_macro`, `computer` (with step-level pixel verification and auto-crop recovery), `overwatch` (high-FPS burst capture and transient keyframe detection), `sandbox_exec`, `sandbox_window`, and `emu_input`. |
-| [`static/js/workbench.js`](static/js/workbench.js) | 822 | Cockpit workbench UI rendering two-stage purchase/action approval cards, inline change-request editors, FLIP approval transitions, structured result cards with source provenance, checklist progress meters, and conversation file management. |
-| [`control/surfaces.py`](control/surfaces.py) | 706 | Unified capture and input injection interface across `BrowserSurface` (raw CDP on a dedicated event-loop thread with device-to-CSS coordinate scaling), `SandboxSurface` (isolated Docker Xvfb desktop), and `RealDesktopSurface` (opt-in `OPERATOR_REAL_OK=1`), guarded by `fcntl.flock` and `operator-stop.json`. |
-| [`control/macro.py`](control/macro.py) | 397 | Local macro execution engine (`MacroController`) that validates and runs multi-step action plans with local perception, `count_delta` / `pixel_change` verification, popup `watch` guards, and step/wall-clock budgets. |
-| [`vision/perceive.py`](vision/perceive.py) | 317 | Pure-NumPy and Pillow visual perception pipeline: vectorized RGB-to-HSV conversion, iterative 4-connected flood-fill color blob finder, mean-absolute-difference template matcher with non-maximum suppression, and lazy `pytesseract` regional OCR. |
-| [`control/emu_input.py`](control/emu_input.py) | 201 | Bounded EmulatorJS controller input and checkpoint driver over CDP, supporting frame-paced RetroPad button sequences with crash-safe release timers and 16 MiB-capped `Uint8Array` save/load slots. |
-| [`static/js/operator_pickers.js`](static/js/operator_pickers.js) | 177 | Accessible WAI-ARIA `listbox` popover menu controller for model, effort, and speed selects, with 700 ms typeahead buffering, `visualViewport` auto-flip positioning, and `MutationObserver` state synchronization. |
-| [`vision/maps.py`](vision/maps.py) | 173 | Declarative YAML/JSON screen-map loader and compiler that scales reference viewport regions, HSV color specs, OCR zones, and named 2D grid cells to the active frame resolution. |
-| [`vision/overlay.py`](vision/overlay.py) | 92 | Grounding image overlays in pure Pillow: numbered Set-of-Mark (`#1[ref]`) bounding boxes and pill badges, labeled coordinate calibration grids, target crosshairs, and clamped full-resolution region crops. |
-| [`static/js/operator_feed.js`](static/js/operator_feed.js) | 66 | Live viewport frame-delivery pacing and telemetry module enforcing per-tier byte-rate budgets, `AbortController` transfer deadlines, and clock-offset-bounded `captureToPaintMinMs` / `captureToPaintMaxMs` latency samples. |
-
-This repository holds selected modules from a private codebase and is not runnable on its own.
+This repository holds selected modules from a private codebase and is not runnable on its own. The cockpit server and the runner are not part of it.
 
 ## How it works
 
-### 1. Device-to-CSS coordinate scaling on raw CDP (`control/surfaces.py`)
-
-High-level Playwright mouse and evaluation helpers can block indefinitely when a `connect_over_cdp` session desynchronizes during navigation, and `Page.captureScreenshot` returns images in device pixels while `Input.dispatchMouseEvent` expects CSS pixels. On any display with `devicePixelRatio > 1`, clicking raw screenshot coordinates lands down and to the right of the visual target. `BrowserSurface` runs an async CDP session on a dedicated daemon thread with a hard per-operation timeout (`_OP_TIMEOUT = 6.0`) and computes the frame-to-CSS ratio from `Page.getLayoutMetrics` whenever the target page or frame dimensions change:
+**Clicks land where the agent looked.** Chrome returns screenshots in device pixels, but mouse events take CSS pixels. On a display with a pixel ratio above one, a click on screenshot coordinates lands down and to the right of the target. The browser surface reads the page's layout metrics and divides by the scale before every input. Chrome is driven over raw CDP on its own thread, with a timeout on every call. The high-level Playwright helpers can hang forever on a desynced connection, and this way a stuck page fails one call instead of freezing the run ([`control/surfaces.py`](control/surfaces.py)):
 
 ```python
-scale_key = (id(self._page), arr.shape[1], arr.shape[0])
-if getattr(self, "_scale_key", None) != scale_key:
-    try:
-        m = await self._send("Page.getLayoutMetrics", timeout=3.0)
-        vp = m.get("cssLayoutViewport") or m.get("layoutViewport") or {}
-        cw, ch = vp.get("clientWidth"), vp.get("clientHeight")
-        if cw and ch:
-            self._scale_x = arr.shape[1] / float(cw)
-            self._scale_y = arr.shape[0] / float(ch)
-            self._scale_key = scale_key
-    except Exception:
-        pass
-return arr
+def _to_css(self, x, y) -> tuple:
+    """Frame-pixel coords (what perception saw) → CSS-pixel input coords."""
+    sx = getattr(self, "_scale_x", 1.0) or 1.0
+    sy = getattr(self, "_scale_y", 1.0) or 1.0
+    return (float(x) / sx, float(y) / sy)
 ```
 
-Every subsequent `click`, `drag`, `move`, and `scroll` call passes its perceived `(x, y)` coordinates through `_to_css(x, y)` before dispatching the raw CDP input event.
+**A click that did nothing says so.** On the desktop surfaces, a click, key, scroll or typed text is followed by a local before-and-after comparison of the screen, and the verdict goes into the tool result. If a click changed nothing, the result also carries a zoomed crop around the point, and the text near it when OCR is installed. The agent can re-aim instead of repeating the same click ([`control/mcp_server.py`](control/mcp_server.py)).
 
-### 2. Step-level pixel verification and automatic 2× crop recovery (`control/mcp_server.py`)
+**Macros run without the model.** The agent sends a list of steps once. Operator runs them, checks conditions between steps from the screen itself, and hands control back the moment something is off: a check fails, a target is missing, a popup appears, or the step or time budget runs out ([`control/macro.py`](control/macro.py)).
 
-When an agent clicks a desktop coordinate that misses a button or hits an unfocused window, an unverified harness continues executing the rest of its plan against a stale screen state. In `OperatorMCP._tool_computer`, every consequential action captures a pre-action frame and polls `frame_change_frac` over a settle window (up to 400 ms by default, checking a `180×180` px region around clicks for at least 2% pixel change at a per-channel delta threshold of 12). If a click produces no visible change, `_look_closer` extracts a `360×360` px crop around the click point, upscales it 2× with Lanczos resampling, and runs local OCR in full-frame coordinates so the agent receives immediate visual and textual ground truth in the same tool result:
+**Perception runs locally.** Finding things on screen takes no model calls. It is template matching and colour blobs in NumPy and Pillow. Text goes through Tesseract. A map file names the regions of a game's screen, and can lay a grid over a board so that a chess square is clickable as `e4`. The agent can also ask for a screenshot with numbered marks on the interactive elements and detected targets ([`vision/`](vision/)).
 
-```python
-def _look_closer(self, surface, coord) -> tuple:
-    """(crop_ndarray | None, info dict | None) for a failed click."""
-    try:
-        frame = surface.frame()
-        h, w = frame.shape[:2]
-        half = self._LOOK_BOX
-        x0, y0 = max(0, int(coord[0]) - half), max(0, int(coord[1]) - half)
-        x1, y1 = min(w, int(coord[0]) + half), min(h, int(coord[1]) + half)
-        if x1 - x0 < 8 or y1 - y0 < 8:
-            return None, None
-        crop = frame[y0:y1, x0:x1]
-        img = Image.fromarray(crop).convert("RGB")
-        img = img.resize((img.width * 2, img.height * 2), Image.LANCZOS)
-        info: dict = {"crop_region": [x0, y0, x1 - x0, y1 - y0]}
-        try:
-            hits = perceive_mod.read_text(
-                frame, region=(x0, y0, x1 - x0, y1 - y0))
-            info["text"] = [{"text": t.text, "x": int(t.x), "y": int(t.y)}
-                            for t in hits[:12]]
-        except RuntimeError:
-            pass   # no tesseract on the host — the crop alone still helps
-        return np.asarray(img), info
-    except Exception:  # noqa: BLE001 — a failed look must not break the action
-        return None, None
-```
+**Overwatch catches what disappears.** It records a short burst of frames around an action and returns the frame where the screen changed most, plus the last one. An error toast that shows for 400 ms still gets seen. A rolling recording in 10-second slices, with a log of network requests, console messages and page errors, lets a failure be replayed afterwards.
 
-### 3. Clock-offset-bounded viewport latency and bandwidth pacing (`static/js/operator_feed.js`)
+**Stop is checked before every input.** The cockpit's stop button writes a file, and each surface reads it before it sends anything. The real desktop is the invasive case. It refuses to start unless the cockpit's per-session confirmation has set `OPERATOR_REAL_OK=1`.
 
-Streaming a live browser or desktop viewport over variable networks requires bounding bandwidth while measuring true capture-to-paint latency without assuming the client and server clocks are synchronized. `OperatorFrameFeed.delay` paces the next frame request by taking the maximum of the target frame interval (`25 FPS` in `hi`, `15 FPS` in `lo`, `260 ms` in `eco`, `400 ms` while typing, and `900 ms` when idle) and the byte-budget recovery time (`bytes * 1000 / BYTES_PER_SECOND[tier]`). When a frame paints, `OperatorFrameFeed.presented` combines four server timestamps (`X-Operator-Request-At`, `X-Operator-Capture-Started`, `X-Operator-Capture-Finished`, `X-Operator-Response-At`) with client `performance.now()` marks to bound clock offset into `[offsetLow, offsetHigh]`:
+**Approvals ask twice.** Purchases, bookings and outgoing messages stop at a card that shows the site, a description and the amount. Approve turns into Confirm before anything is sent, and the decision goes out with the fingerprint of the proposal on screen. The server refuses a decision if the proposal has changed or is no longer pending, and a revised proposal replaces the pending one. An approval nobody answers expires after 15 minutes. Request changes sends a note back to the agent instead of a yes or no ([`static/js/workbench.js`](static/js/workbench.js)).
 
-```javascript
-const h = transfer.response.headers;
-const requestAt = Number(h.get('X-Operator-Request-At')) * 1000;
-const responseAt = Number(h.get('X-Operator-Response-At')) * 1000;
-const capturedAt = Number(h.get('X-Operator-Capture-Started')) * 1000;
-const finishedAt = Number(h.get('X-Operator-Capture-Finished')) * 1000;
-if (!(capturedAt > 0 && finishedAt >= capturedAt && responseAt >= finishedAt)) return null;
-// The network's clock-offset uncertainty is retained as bounds, not hidden as an exact age.
-const offsetLow = responseAt - transfer.headersAt;
-const offsetHigh = requestAt - transfer.startedAt;
-if (offsetLow > offsetHigh + 1) return null;
-const sample = {captureMs: finishedAt - capturedAt, bodyMs: transfer.bodyMs,
-  decodeMs: decodedAt - transfer.headersAt - transfer.bodyMs,
-  paintMs: paintAt - decodedAt, bytes,
-  captureToPaintMinMs: Math.max(0, paintAt - capturedAt + offsetLow),
-  captureToPaintMaxMs: Math.max(0, paintAt - capturedAt + offsetHigh)};
-```
+**Loops get a nudge.** The runner notices when the same action repeats, when clicks keep landing within a few pixels of each other, and when the agent keeps acting without looking at the screen again. It does not kill the run. It adds a nudge to the agent's next turn.
 
-## Stack
+**A silent run gets stopped.** After two minutes with no new output, step or state change, a run is marked as stalled. After five it is stopped as if you had pressed Stop. The limits are generous because a long reasoning step is quiet but still working.
 
-| Layer | Technologies |
+**Done is checked.** If a run did something with consequences and finished without a last look at the screen, it is sent back once to check before the answer is accepted. An answer given with no browser action on a task that needed one is thrown away, not shown as done.
+
+**Corrections reach a running agent.** A message you send while it works goes into the current turn where the runtime supports that, and at the next boundary otherwise. If it has not arrived after three seconds, the run is interrupted and resumed with the correction. Manual mode hands you the screen, and Auto mode lets the agent steer.
+
+**The live view is paced by bandwidth.** The feed waits before asking for the next frame, for longer when the last one was large. The browser and the server will not agree on the time, so it keeps a lower and an upper bound on how old a frame was when it painted, instead of claiming an exact figure ([`static/js/operator_feed.js`](static/js/operator_feed.js)).
+
+**The sandbox is isolated.** It is an Ubuntu desktop with XFCE in a Docker container, with its own filesystem, network and process namespaces and a non-root user. The container is kept until it is deleted on purpose.
+
+## What's in this repository
+
+| File | What it does |
 | :--- | :--- |
-| Backend and control harness | Python 3.12, Flask, Playwright (async Chrome DevTools Protocol), Model Context Protocol (JSON-RPC 2.0 over stdio), SQLite |
-| Visual perception | NumPy, Pillow, PyYAML, Tesseract OCR (`pytesseract`) |
-| Desktop and emulator surfaces | Docker, Xvfb, XFCE, `xdotool`, `scrot`, EmulatorJS (`simulateInput` over CDP) |
-| Cockpit frontend | Vanilla ES2022 JavaScript, CSS custom properties, WAI-ARIA `listbox` / `dialog` primitives, HTML5 Popover, `ResizeObserver`, `MutationObserver` |
+| [`control/mcp_server.py`](control/mcp_server.py) | The server the agent talks to. Tools: perceive, game_macro, computer, overwatch, emu_input, sandbox_exec and sandbox_window |
+| [`control/surfaces.py`](control/surfaces.py) | One interface over the browser, the sandbox and the real desktop, with the stop check |
+| [`control/macro.py`](control/macro.py) | Runs a list of steps locally and checks conditions between them |
+| [`control/emu_input.py`](control/emu_input.py) | Controller buttons and checkpoint slots for a game running in the sandbox browser |
+| [`vision/perceive.py`](vision/perceive.py) | Template matching, colour blobs and OCR |
+| [`vision/maps.py`](vision/maps.py) | Loads per-game map files into finder specs, scaled to the frame |
+| [`vision/overlay.py`](vision/overlay.py) | Coordinate grids, crops and numbered marks drawn on a screenshot |
+| [`static/js/workbench.js`](static/js/workbench.js) | Approval cards, results and conversation files in the cockpit |
+| [`static/js/operator_feed.js`](static/js/operator_feed.js) | Frame pacing and latency bounds for the live view |
+| [`static/js/operator_pickers.js`](static/js/operator_pickers.js) | The menus for model, effort and speed |
 
 ## License
 
