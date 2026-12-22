@@ -53,31 +53,23 @@ The cockpit server is a Flask app. It streams the screen to the cockpit, keeps j
 
 Every tool works on a surface, which is one of three screens: the operator's Chrome, a Linux desktop in a Docker container, or the real Windows desktop. A conversation can be open for editing on one device at a time, and another device can take it over.
 
-This repository holds selected modules from a private codebase and is not runnable on its own. The cockpit server and the runner are not part of it.
+This repository is a showcase: this page and its screenshots. The source code is private.
 
 ## How it works
 
-**Clicks land where the agent looked.** Chrome returns screenshots in device pixels, but mouse events take CSS pixels. On a display with a pixel ratio above one, a click on screenshot coordinates lands down and to the right of the target. The browser surface reads the page's layout metrics and divides by the scale before every input. Chrome is driven over raw CDP on its own thread, with a timeout on every call. The high-level Playwright helpers can hang forever on a desynced connection, and this way a stuck page fails one call instead of freezing the run ([`control/surfaces.py`](control/surfaces.py)):
+**Clicks land where the agent looked.** Chrome returns screenshots in device pixels, but mouse events take CSS pixels. On a display with a pixel ratio above one, a click on screenshot coordinates lands down and to the right of the target. The browser surface reads the page's layout metrics and divides by the scale before every input. Chrome is driven over raw CDP on its own thread, with a timeout on every call. The high-level Playwright helpers can hang forever on a desynced connection, and this way a stuck page fails one call instead of freezing the run.
 
-```python
-def _to_css(self, x, y) -> tuple:
-    """Frame-pixel coords (what perception saw) → CSS-pixel input coords."""
-    sx = getattr(self, "_scale_x", 1.0) or 1.0
-    sy = getattr(self, "_scale_y", 1.0) or 1.0
-    return (float(x) / sx, float(y) / sy)
-```
+**A click that did nothing says so.** On the desktop surfaces, a click, key, scroll or typed text is followed by a local before-and-after comparison of the screen, and the verdict goes into the tool result. If a click changed nothing, the result also carries a zoomed crop around the point, and the text near it when OCR is installed. The agent can re-aim instead of repeating the same click.
 
-**A click that did nothing says so.** On the desktop surfaces, a click, key, scroll or typed text is followed by a local before-and-after comparison of the screen, and the verdict goes into the tool result. If a click changed nothing, the result also carries a zoomed crop around the point, and the text near it when OCR is installed. The agent can re-aim instead of repeating the same click ([`control/mcp_server.py`](control/mcp_server.py)).
+**Macros run without the model.** The agent sends a list of steps once. Operator runs them, checks conditions between steps from the screen itself, and hands control back the moment something is off: a check fails, a target is missing, a popup appears, or the step or time budget runs out.
 
-**Macros run without the model.** The agent sends a list of steps once. Operator runs them, checks conditions between steps from the screen itself, and hands control back the moment something is off: a check fails, a target is missing, a popup appears, or the step or time budget runs out ([`control/macro.py`](control/macro.py)).
-
-**Perception runs locally.** Finding things on screen takes no model calls. It is template matching and colour blobs in NumPy and Pillow. Text goes through Tesseract. A map file names the regions of a game's screen, and can lay a grid over a board so that a chess square is clickable as `e4`. The agent can also ask for a screenshot with numbered marks on the interactive elements and detected targets ([`vision/`](vision/)).
+**Perception runs locally.** Finding things on screen takes no model calls. It is template matching and colour blobs in NumPy and Pillow. Text goes through Tesseract. A map file names the regions of a game's screen, and can lay a grid over a board so that a chess square is clickable as `e4`. The agent can also ask for a screenshot with numbered marks on the interactive elements and detected targets.
 
 **Overwatch catches what disappears.** It records a short burst of frames around an action and returns the frame where the screen changed most, plus the last one. An error toast that shows for 400 ms still gets seen. A rolling recording in 10-second slices, with a log of network requests, console messages and page errors, lets a failure be replayed afterwards.
 
 **Stop is checked before every input.** The cockpit's stop button writes a file, and each surface reads it before it sends anything. The real desktop is the invasive case. It refuses to start unless the cockpit's per-session confirmation has set `OPERATOR_REAL_OK=1`.
 
-**Approvals ask twice.** Purchases, bookings and outgoing messages stop at a card that shows the site, a description and the amount. Approve turns into Confirm before anything is sent, and the decision goes out with the fingerprint of the proposal on screen. The server refuses a decision if the proposal has changed or is no longer pending, and a revised proposal replaces the pending one. An approval nobody answers expires after 15 minutes. Request changes sends a note back to the agent instead of a yes or no ([`static/js/workbench.js`](static/js/workbench.js)).
+**Approvals ask twice.** Purchases, bookings and outgoing messages stop at a card that shows the site, a description and the amount. Approve turns into Confirm before anything is sent, and the decision goes out with the fingerprint of the proposal on screen. The server refuses a decision if the proposal has changed or is no longer pending, and a revised proposal replaces the pending one. An approval nobody answers expires after 15 minutes. Request changes sends a note back to the agent instead of a yes or no.
 
 **Loops get a nudge.** The runner notices when the same action repeats, when clicks keep landing within a few pixels of each other, and when the agent keeps acting without looking at the screen again. It does not kill the run. It adds a nudge to the agent's next turn.
 
@@ -87,25 +79,10 @@ def _to_css(self, x, y) -> tuple:
 
 **Corrections reach a running agent.** A message you send while it works goes into the current turn where the runtime supports that, and at the next boundary otherwise. If it has not arrived after three seconds, the run is interrupted and resumed with the correction. Manual mode hands you the screen, and Auto mode lets the agent steer.
 
-**The live view is paced by bandwidth.** The feed waits before asking for the next frame, for longer when the last one was large. The browser and the server will not agree on the time, so it keeps a lower and an upper bound on how old a frame was when it painted, instead of claiming an exact figure ([`static/js/operator_feed.js`](static/js/operator_feed.js)).
+**The live view is paced by bandwidth.** The feed waits before asking for the next frame, for longer when the last one was large. The browser and the server will not agree on the time, so it keeps a lower and an upper bound on how old a frame was when it painted, instead of claiming an exact figure.
 
 **The sandbox is isolated.** It is an Ubuntu desktop with XFCE in a Docker container, with its own filesystem, network and process namespaces and a non-root user. The container is kept until it is deleted on purpose.
 
-## What's in this repository
-
-| File | What it does |
-| :--- | :--- |
-| [`control/mcp_server.py`](control/mcp_server.py) | The server the agent talks to. Tools: perceive, game_macro, computer, overwatch, emu_input, sandbox_exec and sandbox_window |
-| [`control/surfaces.py`](control/surfaces.py) | One interface over the browser, the sandbox and the real desktop, with the stop check |
-| [`control/macro.py`](control/macro.py) | Runs a list of steps locally and checks conditions between them |
-| [`control/emu_input.py`](control/emu_input.py) | Controller buttons and checkpoint slots for a game running in the sandbox browser |
-| [`vision/perceive.py`](vision/perceive.py) | Template matching, colour blobs and OCR |
-| [`vision/maps.py`](vision/maps.py) | Loads per-game map files into finder specs, scaled to the frame |
-| [`vision/overlay.py`](vision/overlay.py) | Coordinate grids, crops and numbered marks drawn on a screenshot |
-| [`static/js/workbench.js`](static/js/workbench.js) | Approval cards, results and conversation files in the cockpit |
-| [`static/js/operator_feed.js`](static/js/operator_feed.js) | Frame pacing and latency bounds for the live view |
-| [`static/js/operator_pickers.js`](static/js/operator_pickers.js) | The menus for model, effort and speed |
-
 ## License
 
-The source is proprietary. This repository shows selected modules for reading; no license is granted to use, copy, modify or distribute them. Issues and pull requests are not accepted.
+Operator is proprietary and its source is not published. No license is granted to use, copy, modify or distribute anything here. Issues and pull requests are not accepted.
